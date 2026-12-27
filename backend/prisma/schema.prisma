@@ -1,0 +1,264 @@
+generator client {
+  provider   = "prisma-client-js"
+  engineType = "client" // Rust-free client, runs through the pg driver adapter
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  TEAM_MEMBER
+  CLIENT
+}
+
+enum ProjectStatus {
+  ACTIVE
+  ON_HOLD
+  COMPLETED
+  ARCHIVED
+}
+
+enum ReviewStatus {
+  PENDING_REVIEW
+  CHANGES_REQUESTED
+  APPROVED
+  REJECTED
+}
+
+enum RevisionStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+}
+
+enum ApprovalDecision {
+  CHANGES_REQUESTED
+  APPROVED
+  REJECTED
+}
+
+enum ActivityType {
+  PROJECT_CREATED
+  PROJECT_UPDATED
+  DESIGN_UPLOADED
+  VERSION_UPLOADED
+  COMMENT_ADDED
+  REVISION_REQUESTED
+  TEAM_RESPONSE
+  REVISION_STATUS_CHANGED
+  APPROVED
+  REJECTED
+  CHANGES_REQUESTED
+}
+
+enum NotificationType {
+  NEW_DESIGN
+  NEW_VERSION
+  CLIENT_FEEDBACK
+  REVISION_REQUEST
+  TEAM_RESPONSE
+  DECISION
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String
+  role         Role
+  isActive     Boolean  @default(true)
+  tokenVersion Int      @default(0) // bumped on logout / password change to revoke JWTs
+  clientId     String?
+  client       Client?  @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  memberships       ProjectMember[]
+  uploadedVersions  DesignVersion[]
+  comments          Comment[]
+  revisionsRaised   RevisionRequest[]  @relation("RevisionCreator")
+  revisionsResolved RevisionRequest[]  @relation("RevisionResolver")
+  revisionResponses RevisionResponse[]
+  approvals         Approval[]
+  activities        ActivityLog[]
+  notifications     Notification[]
+
+  @@index([clientId])
+  @@index([role])
+}
+
+model Client {
+  id           String    @id @default(cuid())
+  companyName  String    @unique
+  contactName  String
+  contactEmail String
+  phone        String?
+  isActive     Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  users        User[]
+  projects     Project[]
+}
+
+model Project {
+  id          String        @id @default(cuid())
+  name        String
+  description String        @default("")
+  status      ProjectStatus @default(ACTIVE)
+  clientId    String
+  client      Client        @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  members     ProjectMember[]
+  submissions DesignSubmission[]
+  activities  ActivityLog[]
+
+  @@unique([clientId, name])
+  @@index([status])
+}
+
+model ProjectMember {
+  projectId String
+  userId    String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([projectId, userId])
+  @@index([userId])
+}
+
+model DesignSubmission {
+  id            String       @id @default(cuid())
+  projectId     String
+  project       Project      @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  title         String
+  status        ReviewStatus @default(PENDING_REVIEW) // mirrors the latest version
+  latestVersion Int          @default(1)
+  allowDownload Boolean      @default(true)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  versions      DesignVersion[]
+  comments      Comment[]
+  revisions     RevisionRequest[]
+
+  @@index([projectId])
+  @@index([status])
+}
+
+model DesignVersion {
+  id            String           @id @default(cuid())
+  submissionId  String
+  submission    DesignSubmission @relation(fields: [submissionId], references: [id], onDelete: Restrict)
+  versionNumber Int
+  fileName      String
+  storageKey    String           @unique
+  storageDriver String
+  fileType      String
+  fileSize      Int
+  description   String           @default("")
+  status        ReviewStatus     @default(PENDING_REVIEW)
+  uploadedById  String
+  uploadedBy    User             @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+  createdAt     DateTime         @default(now())
+  comments      Comment[]
+  revisions     RevisionRequest[]
+  approvals     Approval[]
+
+  @@unique([submissionId, versionNumber])
+}
+
+model Comment {
+  id           String           @id @default(cuid())
+  submissionId String
+  submission   DesignSubmission @relation(fields: [submissionId], references: [id], onDelete: Restrict)
+  versionId    String
+  version      DesignVersion    @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  authorId     String
+  author       User             @relation(fields: [authorId], references: [id], onDelete: Restrict)
+  body         String
+  createdAt    DateTime         @default(now())
+  revision     RevisionRequest?
+
+  @@index([submissionId, createdAt])
+}
+
+model RevisionRequest {
+  id           String           @id @default(cuid())
+  submissionId String
+  submission   DesignSubmission @relation(fields: [submissionId], references: [id], onDelete: Restrict)
+  versionId    String
+  version      DesignVersion    @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  commentId    String           @unique
+  comment      Comment          @relation(fields: [commentId], references: [id], onDelete: Restrict)
+  status       RevisionStatus   @default(OPEN)
+  createdById  String
+  createdBy    User             @relation("RevisionCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  resolvedById String?
+  resolvedBy   User?            @relation("RevisionResolver", fields: [resolvedById], references: [id], onDelete: Restrict)
+  resolvedAt   DateTime?
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+  responses    RevisionResponse[]
+
+  @@index([submissionId])
+  @@index([status])
+}
+
+model RevisionResponse {
+  id          String          @id @default(cuid())
+  revisionId  String
+  revision    RevisionRequest @relation(fields: [revisionId], references: [id], onDelete: Cascade)
+  authorId    String
+  author      User            @relation(fields: [authorId], references: [id], onDelete: Restrict)
+  message     String
+  statusAfter RevisionStatus
+  createdAt   DateTime        @default(now())
+
+  @@index([revisionId, createdAt])
+}
+
+model Approval {
+  id          String           @id @default(cuid())
+  versionId   String
+  version     DesignVersion    @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  decision    ApprovalDecision
+  explanation String?
+  decidedById String
+  decidedBy   User             @relation(fields: [decidedById], references: [id], onDelete: Restrict)
+  decidedAt   DateTime         @default(now())
+
+  @@index([versionId])
+  @@index([decidedAt])
+}
+
+model ActivityLog {
+  id        String       @id @default(cuid())
+  projectId String
+  project   Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+  type      ActivityType
+  message   String
+  createdAt DateTime     @default(now())
+
+  @@index([projectId, createdAt])
+  @@index([createdAt])
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      NotificationType
+  title     String
+  message   String
+  link      String
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  @@index([userId, readAt, createdAt])
+}
